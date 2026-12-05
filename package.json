@@ -1,0 +1,19 @@
+{
+  "name": "chatroom-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "test:unit": "bun test test/unit",
+    "test:int": "bun test test/integration",
+    "fake-client": "bun test/tools/fake-client.ts",
+    "load": "bun test/tools/load.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5"
+  }
+}
