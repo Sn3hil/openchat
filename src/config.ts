@@ -3,6 +3,8 @@ export interface Config {
   port: number;
   /** How long an empty room survives before it is destroyed. */
   graceMs: number;
+  /** How long a disconnected clientId's leave/join announcements are held for instant reconnects. */
+  leaveGraceMs: number;
   maxRooms: number;
   maxMembersPerRoom: number;
   /** Events (messages + join/leave) kept per room for scrollback. */
@@ -52,6 +54,7 @@ export function loadConfig(env: Env = process.env): Config {
     host: env.HOST || "127.0.0.1",
     port: num(env, "PORT", 3000),
     graceMs: num(env, "GRACE_MS", 60_000),
+    leaveGraceMs: num(env, "LEAVE_GRACE_MS", 5_000, 0),
     maxRooms: num(env, "MAX_ROOMS", 100, 1),
     maxMembersPerRoom: num(env, "MAX_MEMBERS_PER_ROOM", 50, 1),
     maxLogEvents: num(env, "MAX_LOG_EVENTS", 500, 1),

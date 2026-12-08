@@ -30,6 +30,7 @@ describe("chat", () => {
   });
 
   test("leave is announced", async () => {
+    start({ leaveGraceMs: 0 });
     const a = await connect(), b = await connect();
     await a.join("r", "alice");
     await b.join("r", "bob");

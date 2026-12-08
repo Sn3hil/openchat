@@ -12,11 +12,11 @@ function mulberry32(seed: number) {
   };
 }
 
-function runSeed(seed: number, steps = 600) {
+function runSeed(seed: number, steps = 600, leaveGraceMs = 0) {
   const rnd = mulberry32(seed);
   const pick = <T>(xs: T[]): T => xs[Math.floor(rnd() * xs.length)]!;
   const clock = new FakeClock();
-  const cfg = testConfig({ maxMembersPerRoom: 4, maxRooms: 3, maxLogEvents: 20, graceMs: 5_000, msgBurst: 3, msgRatePerSec: 1 });
+  const cfg = testConfig({ maxMembersPerRoom: 4, maxRooms: 3, maxLogEvents: 20, graceMs: 5_000, leaveGraceMs, msgBurst: 3, msgRatePerSec: 1 });
   const mgr = new RoomManager(cfg, { now: () => clock.now, scheduler: clock });
 
   const conns = Array.from({ length: 10 }, (_, i) => ({ c: new FakeConn(), id: `client-${i}`, room: null as string | null }));
@@ -57,10 +57,12 @@ function runSeed(seed: number, steps = 600) {
   }
 
   for (const e of conns) mgr.leave(e.c);
-  clock.advance(cfg.graceMs + 1);
+  clock.advance(cfg.graceMs + cfg.leaveGraceMs + 1);
   expect(mgr.inspect()).toEqual([]); // nothing leaks once everyone is gone
+  expect(clock.pending).toBe(0);
 }
 
 test("model-based: random join/leave/message/time sequences keep all invariants", () => {
-  for (let seed = 1; seed <= 200; seed++) runSeed(seed);
+  for (let seed = 1; seed <= 200; seed++) runSeed(seed, 600, 0);
+  for (let seed = 1; seed <= 100; seed++) runSeed(seed, 600, 2_000);
 });

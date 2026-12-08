@@ -205,3 +205,60 @@ describe("room lifecycle", () => {
     expect(clock.pending).toBe(0);
   });
 });
+
+describe("leave grace (pending leave)", () => {
+  test("instant disconnect and rejoin within leaveGraceMs suppresses leave/join noise and preserves names", () => {
+    make({ leaveGraceMs: 5_000 });
+    const a1 = new FakeConn(), a2 = new FakeConn();
+    mgr.join(a1, J("r", "alice", "pw", "dev-1"));
+    mgr.join(a2, J("r", "alice", "pw", "dev-2")); // alice_2
+    expect(a2.welcome!.you).toBe("alice_2");
+
+    // Simulate simultaneous tunnel reset: both drop, and alice_2 reconnects before alice
+    mgr.leave(a1);
+    mgr.leave(a2);
+    expect(mgr.inspect()[0]!.pendingLeaves).toBe(2);
+
+    clock.advance(1_000);
+    const b2 = new FakeConn(), b1 = new FakeConn();
+    expect(mgr.join(b2, J("r", "alice", "pw", "dev-2"))).toMatchObject({ ok: true, you: "alice_2", created: false });
+    expect(mgr.join(b1, J("r", "alice", "pw", "dev-1"))).toMatchObject({ ok: true, you: "alice", created: false });
+
+    // No leave or extra join events should exist in room.log or broadcast to peers
+    expect(b1.events).toHaveLength(0);
+    expect(b2.events).toHaveLength(0);
+    expect(b1.welcome!.log.map((e: any) => [e.kind, e.from])).toEqual([
+      ["join", "alice"],
+      ["join", "alice_2"],
+    ]);
+
+    clock.advance(5_000);
+    expect(b1.events).toHaveLength(0);
+    expect(mgr.inspect()[0]!.pendingLeaves).toBe(0);
+  });
+
+  test("leaving permanently emits leave once leaveGraceMs expires", () => {
+    make({ leaveGraceMs: 5_000 });
+    const a = new FakeConn(), b = new FakeConn();
+    mgr.join(a, J("r", "alice", "pw", "dev-a"));
+    mgr.join(b, J("r", "bob", "pw", "dev-b"));
+
+    mgr.leave(b);
+    clock.advance(4_999);
+    expect(a.events.filter((e) => e.kind === "leave")).toHaveLength(0);
+
+    clock.advance(1);
+    expect(a.events.filter((e) => e.kind === "leave").map((e) => e.from)).toEqual(["bob"]);
+  });
+
+  test("destroying an empty room clears pending-leave timers cleanly", () => {
+    make({ graceMs: 1_000, leaveGraceMs: 5_000 });
+    const a = new FakeConn();
+    mgr.join(a, J("r", "alice", "pw", "dev-a"));
+    mgr.leave(a);
+    expect(clock.pending).toBe(2);
+    clock.advance(1_000);
+    expect(mgr.stats().rooms).toBe(0);
+    expect(clock.pending).toBe(0);
+  });
+});
