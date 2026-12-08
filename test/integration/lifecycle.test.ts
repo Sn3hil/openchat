@@ -40,3 +40,40 @@ test("abrupt TCP drop (no close frame) still removes the member and starts the g
   await waitFor(() => t.rooms.stats().members === 0);
   await waitFor(() => t.rooms.stats().rooms === 0, 1000); // grace (200ms) then destroyed
 });
+
+test("simultaneous disconnect and instant rejoin within leaveGraceMs produces no leave/join log noise", async () => {
+  t.app.stop();
+  t = startTestServer({ graceMs: 5_000, leaveGraceMs: 250 });
+
+  const a1 = await TestClient.connect(t.url);
+  const b1 = await TestClient.connect(t.url);
+  await a1.join("r", "alice", { clientId: "cid-a" });
+  await b1.join("r", "bob", { clientId: "cid-b" });
+  await a1.next((f) => f.kind === "join" && f.from === "bob");
+
+  // Drop both clients simultaneously (e.g. tunnel reset)
+  a1.close();
+  b1.close();
+  await waitFor(() => t.rooms.stats().members === 0);
+
+  // Reconnect within leaveGraceMs
+  const b2 = await TestClient.connect(t.url);
+  const a2 = await TestClient.connect(t.url);
+  const wb = (await b2.join("r", "bob", { clientId: "cid-b" })) as any;
+  const wa = (await a2.join("r", "alice", { clientId: "cid-a" })) as any;
+
+  expect(wb.created).toBe(false);
+  expect(wb.you).toBe("bob");
+  expect(wa.you).toBe("alice");
+  expect(wa.log.filter((e: any) => e.kind === "leave")).toHaveLength(0);
+  expect(wa.log.filter((e: any) => e.kind === "join")).toHaveLength(2);
+
+  await Bun.sleep(300);
+  expect(a2.frames.filter((f) => f.kind === "leave" || f.kind === "join")).toHaveLength(0);
+
+  // Permanent leave still emits after leaveGraceMs
+  b2.close();
+  const leaveEv = await a2.next((f) => f.kind === "leave", 1000);
+  expect(leaveEv.from).toBe("bob");
+  a2.close();
+});

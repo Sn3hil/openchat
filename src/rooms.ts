@@ -27,10 +27,16 @@ interface Member {
   bucket: TokenBucket;
 }
 
+interface PendingLeave {
+  name: string;
+  timer: unknown;
+}
+
 interface Room {
   key: string;
   pwDigest: Buffer;
   members: Map<Conn, Member>;
+  pendingLeaves: Map<string, PendingLeave>;
   log: ChatEvent[];
   nextId: number;
   destroyTimer: unknown | null;
@@ -77,6 +83,7 @@ export class RoomManager {
         key,
         pwDigest: digest(input.password),
         members: new Map(),
+        pendingLeaves: new Map(),
         log: [],
         nextId: 1,
         destroyTimer: null,
@@ -96,20 +103,36 @@ export class RoomManager {
     // Reconnect takeover: same clientId already present -> evict the stale
     // socket and keep its name. clientId is never broadcast to other members.
     let name: string | null = null;
-    let takeover = false;
+    let silentRejoin = false;
     for (const [oldConn, m] of room.members) {
       if (m.clientId === input.clientId) {
         room.members.delete(oldConn);
         this.byConn.delete(oldConn); // so oldConn's later `close` event is a no-op
         oldConn.close(CloseCode.Replaced, "replaced");
         name = m.name;
-        takeover = true;
+        silentRejoin = true;
         break;
       }
     }
 
+    // Pending-leave reconnect: same clientId disconnected briefly (e.g. tunnel reset)
+    // and rejoined within leaveGraceMs -> cancel the leave announcement and suppress join.
     if (name === null) {
       if (room.members.size >= this.cfg.maxMembersPerRoom) return { ok: false, code: "room_full" };
+      const pending = room.pendingLeaves.get(input.clientId);
+      if (pending) {
+        this.sched.clear(pending.timer);
+        room.pendingLeaves.delete(input.clientId);
+        const taken = new Set<string>();
+        for (const m of room.members.values()) taken.add(m.name.toLowerCase());
+        if (!taken.has(pending.name.toLowerCase())) {
+          name = pending.name;
+          silentRejoin = true;
+        }
+      }
+    }
+
+    if (name === null) {
       const taken = new Set<string>();
       for (const m of room.members.values()) taken.add(m.name.toLowerCase());
       const base = sanitizeName(input.name, this.cfg.maxNameChars) || DEFAULT_NAME;
@@ -123,7 +146,7 @@ export class RoomManager {
     });
     this.byConn.set(conn, room);
 
-    if (!takeover) {
+    if (!silentRejoin) {
       const ev: ChatEvent = { ...this.stamp(room), kind: "join", from: name };
       this.record(room, ev);
       this.broadcast(room, { t: "event", ...ev }, conn);
@@ -166,13 +189,34 @@ export class RoomManager {
     this.byConn.delete(conn);
     room.members.delete(conn);
 
-    const ev: ChatEvent = { ...this.stamp(room), kind: "leave", from: member.name };
-    this.record(room, ev);
-    this.broadcast(room, { t: "event", ...ev });
+    if (this.cfg.leaveGraceMs <= 0) {
+      const ev: ChatEvent = { ...this.stamp(room), kind: "leave", from: member.name };
+      this.record(room, ev);
+      this.broadcast(room, { t: "event", ...ev });
+    } else {
+      const existing = room.pendingLeaves.get(member.clientId);
+      if (existing) {
+        this.sched.clear(existing.timer);
+        room.pendingLeaves.delete(member.clientId);
+      }
+      const timer = this.sched.set(() => {
+        if (this.rooms.get(room.key) !== room) return;
+        const p = room.pendingLeaves.get(member.clientId);
+        if (!p) return;
+        room.pendingLeaves.delete(member.clientId);
+        const ev: ChatEvent = { ...this.stamp(room), kind: "leave", from: p.name };
+        this.record(room, ev);
+        this.broadcast(room, { t: "event", ...ev });
+      }, this.cfg.leaveGraceMs);
+      room.pendingLeaves.set(member.clientId, { name: member.name, timer });
+    }
 
     if (room.members.size === 0) {
       room.destroyTimer = this.sched.set(() => {
-        if (room.members.size === 0 && this.rooms.get(room.key) === room) this.rooms.delete(room.key);
+        if (room.members.size === 0 && this.rooms.get(room.key) === room) {
+          this.clearPendingLeaves(room);
+          this.rooms.delete(room.key);
+        }
       }, this.cfg.graceMs);
     }
   }
@@ -193,6 +237,7 @@ export class RoomManager {
         this.sched.clear(room.destroyTimer);
         room.destroyTimer = null;
       }
+      this.clearPendingLeaves(room);
       for (const c of room.members.keys()) c.close(code, reason);
     }
     this.rooms.clear();
@@ -210,7 +255,13 @@ export class RoomManager {
       members: [...r.members.values()].map((m) => m.name),
       logIds: r.log.map((e) => e.id),
       hasTimer: r.destroyTimer !== null,
+      pendingLeaves: r.pendingLeaves.size,
     }));
+  }
+
+  private clearPendingLeaves(room: Room): void {
+    for (const p of room.pendingLeaves.values()) this.sched.clear(p.timer);
+    room.pendingLeaves.clear();
   }
 
   private stamp(room: Room): { id: number; ts: number } {

@@ -46,7 +46,11 @@ export class FakeClock implements Scheduler {
   }
 }
 
-export const testConfig = (o: Partial<Config> = {}): Config => ({ ...loadConfig({}), ...o });
+export const testConfig = (o: Partial<Config> = {}): Config => ({
+  ...loadConfig({}),
+  leaveGraceMs: 0,
+  ...o,
+});
 export const J = (room: string, name: string, password = "pw", clientId: string = crypto.randomUUID()) => ({
   room,
   name,
